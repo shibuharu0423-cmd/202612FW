@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>2026 仙台120円パッ区 陣取り戦況マップ</title>
+<title>2026 仙台120円パッ区 リアルタイム戦況マップ</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
   body {
@@ -21,7 +21,7 @@
   }
   header {
     background: #1e293b;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border-bottom: 1px solid #334155;
     flex-shrink: 0;
     z-index: 20;
@@ -30,8 +30,14 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 6px;
+    margin-bottom: 5px;
     gap: 4px;
+  }
+  .title-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
   }
   h1 {
     font-size: 13px;
@@ -40,6 +46,24 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .sync-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: #064e3b;
+    color: #6ee7b7;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .sync-pill.offline {
+    background: #7f1d1d;
+    color: #fca5a5;
+  }
+  .sync-pill.syncing {
+    background: #1e3a8a;
+    color: #93c5fd;
   }
   .header-actions {
     display: flex;
@@ -135,6 +159,28 @@
     gap: 8px;
     pointer-events: none;
   }
+  .toast-banner {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.92);
+    color: #f8fafc;
+    border: 1px solid #38bdf8;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 6px 12px;
+    border-radius: 999px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+    z-index: 25;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.25s;
+    white-space: nowrap;
+  }
+  .toast-banner.show {
+    opacity: 1;
+  }
   .control-bar {
     background: #1e293b;
     border-top: 1px solid #334155;
@@ -225,7 +271,10 @@
 
 <header>
   <div class="title-row">
-    <h1>🚌 2026 仙台120円パッ区 戦況マップ</h1>
+    <div class="title-left">
+      <h1>🚌 2026 仙台120円パッ区</h1>
+      <span class="sync-pill syncing" id="syncBadge">● 接続中...</span>
+    </div>
     <div class="header-actions">
       <button class="mini-btn" onclick="toggleRules()">ルール</button>
       <button class="mini-btn" onclick="resetView()">全体</button>
@@ -237,6 +286,7 @@
 
 <div id="map-container">
   <canvas id="mapCanvas"></canvas>
+  <div class="toast-banner" id="toastBanner"></div>
   <div class="legend-box">
     <span>⭐1: 10点</span>
     <span>⭐2: 20点</span>
@@ -251,7 +301,7 @@
 <div class="control-bar">
   <div class="selected-info" id="selectedInfo">
     <strong>星（ポイント地点）をタップして選択</strong>
-    <span>操作中のチームで獲得・解除できます</span>
+    <span>全員の画面にリアルタイム反映されます</span>
   </div>
   <div class="action-buttons">
     <button class="btn-clear" id="btnClear" onclick="clearSpot()" disabled>解除</button>
@@ -274,6 +324,10 @@
 </div>
 
 <script>
+const FIREBASE_DB_URL = "https://fw-6269b-default-rtdb.firebaseio.com";
+const ROOM_PATH = "/sendai_120_2026/spots.json";
+const LOCAL_CACHE_KEY = "sendai_120_2026_realtime_cache_v1";
+
 const TEAMS = [
   { id: 'red',    name: '赤チーム', color: '#dc2626' },
   { id: 'blue',   name: '青チーム', color: '#2563eb' },
@@ -285,11 +339,11 @@ const ZONES = [{"id": "A", "x": 9.6, "y": 14.7}, {"id": "B", "x": 28.2, "y": 14.
 const ZONE_LINES = [[[1.1, 25.7], [13.4, 23.8]], [[31.4, 17.0], [41.9, 14.7]], [[13.4, 0.6], [19.9, 23.8], [24.7, 42.1], [30.9, 66.8], [36.2, 99.6]], [[35.9, 0.6], [42.2, 25.2], [51.4, 52.6], [60.7, 76.9], [68.7, 99.6]], [[41.9, 14.7], [50.4, 27.7], [66.5, 38.5], [76.0, 53.5], [87.7, 78.4], [94.0, 99.6]], [[66.0, 0.6], [70.0, 22.6], [83.7, 21.5], [99.5, 19.8]], [[0.6, 69.0], [27.2, 63.6], [51.4, 56.3], [74.7, 54.0], [99.5, 53.5]], [[0.6, 82.0], [32.4, 85.1], [60.7, 76.9], [91.0, 69.0], [99.5, 67.9]], [[34.4, 86.0], [64.7, 81.2]]];
 const SPOTS = [{"id": "A-3", "zone": "A", "star": 3, "pts": 30, "name": "おすすめスポット1西側（春日町北）", "x": 6.9, "y": 23.2, "owner": null}, {"id": "A-2", "zone": "A", "star": 2, "pts": 20, "name": "せんだいメディアテーク北東", "x": 12.1, "y": 29.7, "owner": null}, {"id": "A-1", "zone": "A", "star": 1, "pts": 10, "name": "せんだいメディアテーク南", "x": 14.9, "y": 36.8, "owner": null}, {"id": "B-2", "zone": "B", "star": 2, "pts": 20, "name": "国分町三丁目（木町通一丁目南）", "x": 22.7, "y": 25.7, "owner": null}, {"id": "B-1", "zone": "B", "star": 1, "pts": 10, "name": "勾当台公園・市民広場（仙台市役所東）", "x": 37.2, "y": 21.5, "owner": null}, {"id": "C-3", "zone": "C", "star": 3, "pts": 30, "name": "上杉通経由・錦町一丁目北", "x": 57.7, "y": 6.2, "owner": null}, {"id": "C-2", "zone": "C", "star": 2, "pts": 20, "name": "宮城県庁南東（本町三丁目）", "x": 53.2, "y": 18.4, "owner": null}, {"id": "C-1", "zone": "C", "star": 1, "pts": 10, "name": "県庁市役所前東側", "x": 43.7, "y": 19.0, "owner": null}, {"id": "D-2", "zone": "D", "star": 2, "pts": 20, "name": "市民会館前南（おすすめスポット2北）", "x": 2.9, "y": 48.4, "owner": null}, {"id": "D-1", "zone": "D", "star": 1, "pts": 10, "name": "東北公済病院北（晩翠通西）", "x": 21.2, "y": 47.8, "owner": null}, {"id": "E-2", "zone": "E", "star": 2, "pts": 20, "name": "国分町二丁目・元鍛冶丁公園付近", "x": 32.4, "y": 45.3, "owner": null}, {"id": "E-1", "zone": "E", "star": 1, "pts": 10, "name": "定禅寺通市役所前南（一番町四丁目）", "x": 41.9, "y": 36.8, "owner": null}, {"id": "F-2", "zone": "F", "star": 2, "pts": 20, "name": "錦町公園南（本町二丁目北）", "x": 65.5, "y": 34.2, "owner": null}, {"id": "F-1", "zone": "F", "star": 1, "pts": 10, "name": "商工会議所前東（錦町公園前南）", "x": 52.4, "y": 37.3, "owner": null}, {"id": "G-3", "zone": "G", "star": 3, "pts": 30, "name": "本町二丁目東・国道45号南", "x": 79.0, "y": 36.8, "owner": null}, {"id": "G-2", "zone": "G", "star": 2, "pts": 20, "name": "本町一丁目・パレスへいあん東", "x": 82.5, "y": 50.1, "owner": null}, {"id": "G-1", "zone": "G", "star": 1, "pts": 10, "name": "花京院一丁目・シルバーセンター南", "x": 91.0, "y": 41.0, "owner": null}, {"id": "H-3", "zone": "H", "star": 3, "pts": 30, "name": "立町小学校南・おすすめスポット2", "x": 9.9, "y": 63.6, "owner": null}, {"id": "H-3w", "zone": "H", "star": 3, "pts": 30, "name": "西公園（大町交番北）", "x": 1.9, "y": 75.5, "owner": null}, {"id": "H-2", "zone": "H", "star": 2, "pts": 20, "name": "大町二丁目北（西公園東側）", "x": 10.9, "y": 77.5, "owner": null}, {"id": "H-1", "zone": "H", "star": 1, "pts": 10, "name": "戦災復興記念館東（国分町一丁目）", "x": 23.7, "y": 69.0, "owner": null}, {"id": "I-2", "zone": "I", "star": 2, "pts": 20, "name": "広瀬通一番町南（マーブルロード北）", "x": 35.9, "y": 68.2, "owner": null}, {"id": "I-1", "zone": "I", "star": 1, "pts": 10, "name": "青葉通一番町駅北", "x": 45.2, "y": 75.5, "owner": null}, {"id": "J-1", "zone": "J", "star": 1, "pts": 10, "name": "中央二丁目・クリスロード北", "x": 71.0, "y": 62.5, "owner": null}, {"id": "K-2a", "zone": "K", "star": 2, "pts": 20, "name": "仙台駅前北（アエル北側）", "x": 92.2, "y": 58.6, "owner": null}, {"id": "K-2b", "zone": "K", "star": 2, "pts": 20, "name": "あおば通駅南東（中央三丁目東）", "x": 80.2, "y": 88.0, "owner": null}, {"id": "K-1", "zone": "K", "star": 1, "pts": 10, "name": "仙台駅前西側（ハピナ名掛丁東）", "x": 85.2, "y": 65.3, "owner": null}, {"id": "L-3", "zone": "L", "star": 3, "pts": 30, "name": "大町二丁目南（霊屋橋北東）", "x": 16.9, "y": 89.4, "owner": null}, {"id": "L-2", "zone": "L", "star": 2, "pts": 20, "name": "高等裁判所前南東", "x": 21.9, "y": 95.9, "owner": null}, {"id": "L-1", "zone": "L", "star": 1, "pts": 10, "name": "晩翠草堂前西（高等裁判所前北）", "x": 25.2, "y": 88.8, "owner": null}, {"id": "M-2", "zone": "M", "star": 2, "pts": 20, "name": "サンモール一番町南（一番町二丁目）", "x": 47.2, "y": 86.6, "owner": null}, {"id": "M-1", "zone": "M", "star": 1, "pts": 10, "name": "文化横丁・いろは横丁南（中央三丁目西）", "x": 52.4, "y": 84.0, "owner": null}];
 
-const STORAGE_KEY = 'sendai_120_2026_trace_v2';
 let currentTeamId = 'red';
 let selectedSpotId = null;
+let isWriting = false;
 
-// 1枚目の公式路線図画像をBase64で完全内蔵（完全オフライン動作）
+// 1枚目の公式路線図画像をBase64で完全内蔵
 const baseMapImg = new Image();
 let mapLoaded = false;
 baseMapImg.onload = () => {
@@ -305,6 +359,95 @@ const ctx = canvas.getContext('2d');
 let scale = 1.0;
 let offsetX = 0;
 let offsetY = 0;
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('toastBanner');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function setSyncStatus(state, text) {
+  const badge = document.getElementById('syncBadge');
+  badge.className = 'sync-pill ' + state;
+  badge.textContent = text;
+}
+
+// ローカルキャッシュ保存・読込（圏外時の表示維持用）
+function saveLocalCache() {
+  try {
+    const map = {};
+    SPOTS.forEach(s => { map[s.id] = s.owner; });
+    localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(map));
+  } catch (e) {}
+}
+
+function loadLocalCache() {
+  try {
+    const raw = localStorage.getItem(LOCAL_CACHE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw);
+    SPOTS.forEach(s => {
+      if (map[s.id] !== undefined) s.owner = map[s.id];
+    });
+  } catch (e) {}
+}
+
+// Firebase Realtime Database から最新戦況を取得（全員と同期）
+async function fetchRemoteState(notifyChanges = false) {
+  if (isWriting) return;
+  try {
+    const res = await fetch(FIREBASE_DB_URL + ROOM_PATH + "?t=" + Date.now(), {
+      cache: "no-store"
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+
+    let changedMsg = null;
+    SPOTS.forEach(s => {
+      const remoteOwner = (data && data[s.id] !== undefined) ? data[s.id] : null;
+      if (s.owner !== remoteOwner) {
+        if (notifyChanges && remoteOwner) {
+          const t = TEAMS.find(tm => tm.id === remoteOwner);
+          if (t) changedMsg = `${t.name}が [エリア${s.zone} ★${s.star}] を獲得！`;
+        }
+        s.owner = remoteOwner;
+      }
+    });
+
+    saveLocalCache();
+    renderScoreboard();
+    drawMap();
+    updateControlBar();
+    setSyncStatus('', '● 全員と同期中');
+    if (changedMsg) showToast(changedMsg);
+  } catch (err) {
+    setSyncStatus('offline', '● オフライン待機');
+  }
+}
+
+// 変更があった地点だけをFirebaseに即時反映（PATCHで同時操作の衝突を防止）
+async function pushSpotUpdates(updatesObj) {
+  isWriting = true;
+  setSyncStatus('syncing', '● 送信中...');
+  try {
+    const res = await fetch(FIREBASE_DB_URL + ROOM_PATH, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updatesObj)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    saveLocalCache();
+    setSyncStatus('', '● 全員と同期中');
+  } catch (err) {
+    setSyncStatus('offline', '● 通信エラー（再試行待ち）');
+    showToast('電波が不安定です。再接続後に同期します');
+  } finally {
+    isWriting = false;
+  }
+}
 
 function resizeCanvas() {
   const rect = container.getBoundingClientRect();
@@ -380,7 +523,7 @@ function drawMap() {
   const imgW = baseMapImg.width * scale;
   const imgH = baseMapImg.height * scale;
 
-  // 1. 土台となる1枚目の公式路線図を描画
+  // 1. 土台の公式路線図を描画
   ctx.drawImage(baseMapImg, offsetX, offsetY, imgW, imgH);
 
   // 2. ピンク点線のエリア境界線
@@ -403,7 +546,7 @@ function drawMap() {
   });
   ctx.restore();
 
-  // 3. エリア記号（A〜M）を白縁取りピンク文字で描画
+  // 3. エリア記号（A〜M）
   ZONES.forEach(z => {
     const zx = offsetX + (z.x / 100) * imgW;
     const zy = offsetY + (z.y / 100) * imgH;
@@ -420,7 +563,7 @@ function drawMap() {
     ctx.restore();
   });
 
-  // 4. 各ポイント地点（★1:水色 / ★2:黄緑 / ★3:赤）を描画
+  // 4. 各ポイント地点（★1:水色 / ★2:黄緑 / ★3:赤）
   SPOTS.forEach(spot => {
     const sx = offsetX + (spot.x / 100) * imgW;
     const sy = offsetY + (spot.y / 100) * imgH;
@@ -430,7 +573,6 @@ function drawMap() {
     const outerR = Math.max(13, 21 * scale);
     const innerR = outerR * 0.56;
 
-    // 獲得済みチームがいる場合の陣地オーラ＆リング
     if (ownerTeam) {
       ctx.save();
       ctx.beginPath();
@@ -443,7 +585,6 @@ function drawMap() {
       ctx.restore();
     }
 
-    // タップ選択中のハイライトリング
     if (isSelected) {
       ctx.save();
       ctx.beginPath();
@@ -455,7 +596,6 @@ function drawMap() {
       ctx.restore();
     }
 
-    // 2枚目の画像と同じ星配色（★1=水色, ★2=黄緑, ★3=赤）
     let starFill = '#38bdf8';
     let starStroke = '#1e3a8a';
     if (spot.star === 2) {
@@ -482,7 +622,6 @@ function drawMap() {
     ctx.stroke();
     ctx.restore();
 
-    // 星中央の数字（1, 2, 3）
     const numSize = Math.max(11, Math.round(15 * scale));
     ctx.save();
     ctx.font = `900 ${numSize}px -apple-system, sans-serif`;
@@ -499,7 +638,6 @@ function drawMap() {
     ctx.fillText(String(spot.star), sx, sy + 0.5);
     ctx.restore();
 
-    // 獲得済みチームバッジを右上に表示
     if (ownerTeam) {
       const badgeR = Math.max(6, 8.5 * scale);
       ctx.save();
@@ -513,24 +651,6 @@ function drawMap() {
       ctx.restore();
     }
   });
-}
-
-function loadState() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      const map = JSON.parse(saved);
-      SPOTS.forEach(s => { if (map[s.id] !== undefined) s.owner = map[s.id]; });
-    }
-  } catch (e) {}
-}
-
-function saveState() {
-  try {
-    const map = {};
-    SPOTS.forEach(s => { map[s.id] = s.owner; });
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
-  } catch (e) {}
 }
 
 function renderScoreboard() {
@@ -563,7 +683,7 @@ function updateControlBar() {
   const team = TEAMS.find(t => t.id === currentTeamId);
 
   if (!selectedSpotId) {
-    info.innerHTML = '<strong>星（ポイント地点）をタップして選択</strong><span>ドラッグで移動・ピンチで拡大縮小</span>';
+    info.innerHTML = '<strong>星（ポイント地点）をタップして選択</strong><span>全員の画面にリアルタイム反映されます</span>';
     btnCap.disabled = true;
     btnClr.disabled = true;
     return;
@@ -583,42 +703,52 @@ function updateControlBar() {
   btnClr.disabled = !spot.owner;
 }
 
-function captureSpot() {
+async function captureSpot() {
   if (!selectedSpotId) return;
   const spot = SPOTS.find(s => s.id === selectedSpotId);
+  const updates = {};
 
   const existingInZone = SPOTS.find(s => s.zone === spot.zone && s.owner === currentTeamId && s.id !== spot.id);
   if (existingInZone) {
     const ok = confirm(`エリア${spot.zone}では既に「${existingInZone.name}」を獲得しています。\nルール上1エリア1地点までのため、前の地点を解除してこちらに切り替えますか？`);
     if (!ok) return;
     existingInZone.owner = null;
+    updates[existingInZone.id] = null;
   }
 
   spot.owner = currentTeamId;
-  saveState();
+  updates[spot.id] = currentTeamId;
+
   renderScoreboard();
   drawMap();
   updateControlBar();
+  await pushSpotUpdates(updates);
 }
 
-function clearSpot() {
+async function clearSpot() {
   if (!selectedSpotId) return;
   const spot = SPOTS.find(s => s.id === selectedSpotId);
   spot.owner = null;
-  saveState();
+
   renderScoreboard();
   drawMap();
   updateControlBar();
+  await pushSpotUpdates({ [spot.id]: null });
 }
 
-function resetAll() {
-  if (!confirm('すべての獲得状況をリセットしますか？')) return;
-  SPOTS.forEach(s => s.owner = null);
+async function resetAll() {
+  if (!confirm('全員の画面の獲得状況をすべてリセットしますか？')) return;
+  const updates = {};
+  SPOTS.forEach(s => {
+    s.owner = null;
+    updates[s.id] = null;
+  });
   selectedSpotId = null;
-  saveState();
+
   renderScoreboard();
   drawMap();
   updateControlBar();
+  await pushSpotUpdates(updates);
 }
 
 function toggleRules() {
@@ -739,10 +869,17 @@ canvas.addEventListener('wheel', (e) => {
 
 window.addEventListener('resize', resizeCanvas);
 
-loadState();
+// 初期化＆リアルタイム同期ループ開始（2.5秒ごとに自動同期＋タブ復帰時即時同期）
+loadLocalCache();
 renderScoreboard();
 updateControlBar();
 resizeCanvas();
+
+fetchRemoteState(false);
+setInterval(() => fetchRemoteState(true), 2500);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) fetchRemoteState(true);
+});
 </script>
 </body>
 </html>
