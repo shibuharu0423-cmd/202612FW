@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>仙台120円パッ区 陣取り戦況マップ</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif;
+    background: #12161f;
+    color: #f1f5f9;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+  }
+  header {
+    background: #1e293b;
+    padding: 10px 14px;
+    border-bottom: 1px solid #334155;
+    flex-shrink: 0;
+    z-index: 10;
+  }
+  .title-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  h1 {
+    font-size: 15px;
+    margin: 0;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .reset-btn {
+    background: #334155;
+    color: #cbd5e1;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .scoreboard {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+  .team-card {
+    background: #0f172a;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    padding: 6px 4px;
+    text-align: center;
+    cursor: pointer;
+    transition: transform 0.1s, border-color 0.15s;
+  }
+  .team-card.active {
+    transform: scale(1.03);
+    background: #1e293b;
+  }
+  .team-name {
+    font-size: 11px;
+    font-weight: 700;
+    display: block;
+  }
+  .team-score {
+    font-size: 16px;
+    font-weight: 800;
+    margin-top: 2px;
+    display: block;
+  }
+  #map-viewport {
+    flex: 1;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    position: relative;
+    background: #0b0f17;
+  }
+  canvas {
+    display: block;
+  }
+  .control-bar {
+    background: #1e293b;
+    border-top: 1px solid #334155;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .selected-info {
+    font-size: 13px;
+    line-height: 1.3;
+  }
+  .selected-info strong {
+    display: block;
+    font-size: 14px;
+    color: #38bdf8;
+  }
+  .action-buttons {
+    display: flex;
+    gap: 6px;
+  }
+  .btn-capture {
+    border: none;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+    cursor: pointer;
+  }
+  .btn-capture:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .btn-clear {
+    background: #475569;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 10px 10px;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="title-row">
+    <h1>🚌 仙台120円パッ区 陣取り戦況マップ</h1>
+    <button class="reset-btn" onclick="resetAll()">全リセット</button>
+  </div>
+  <div class="scoreboard" id="scoreboard"></div>
+</header>
+
+<div id="map-viewport">
+  <canvas id="mapCanvas" width="1100" height="900"></canvas>
+</div>
+
+<div class="control-bar">
+  <div class="selected-info" id="selectedInfo">
+    <strong>地点をタップして選択</strong>
+    <span>操作中のチームで獲得できます</span>
+  </div>
+  <div class="action-buttons">
+    <button class="btn-clear" id="btnClear" onclick="clearSpot()" disabled>解除</button>
+    <button class="btn-capture" id="btnCapture" onclick="captureSpot()" disabled>獲得する</button>
+  </div>
+</div>
+
+<script>
+const TEAMS = [
+  { id: 'red',    name: '赤チーム', color: '#ef4444' },
+  { id: 'blue',   name: '青チーム', color: '#3b82f6' },
+  { id: 'green',  name: '緑チーム', color: '#10b981' },
+  { id: 'yellow', name: '黄チーム', color: '#f59e0b' }
+];
+
+// 仙台駅周辺120円パッ区エリアの主要ポイント座標（Canvas内論理座標）
+const SPOTS = [
+  { id: 'A', name: 'A: 仙台駅西口バスプール', pts: 30, x: 780, y: 540, owner: null },
+  { id: 'B', name: 'B: あおば通駅・クリスロード入口', pts: 20, x: 670, y: 510, owner: null },
+  { id: 'C', name: 'C: 広瀬通一番町', pts: 20, x: 520, y: 420, owner: null },
+  { id: 'D', name: 'D: 勾当台公園・市民広場', pts: 30, x: 500, y: 250, owner: null },
+  { id: 'E', name: 'E: せんだいメディアテーク', pts: 25, x: 350, y: 240, owner: null },
+  { id: 'F', name: 'F: 定禅寺通・西公園入口', pts: 25, x: 230, y: 280, owner: null },
+  { id: 'G', name: 'G: 晩翠草堂前', pts: 15, x: 390, y: 440, owner: null },
+  { id: 'H', name: 'H: 電力ビル前', pts: 20, x: 580, y: 450, owner: null },
+  { id: 'I', name: 'I: 県庁市役所前', pts: 25, x: 510, y: 170, owner: null },
+  { id: 'J', name: 'J: 商工会議所前', pts: 15, x: 560, y: 330, owner: null },
+  { id: 'K', name: 'K: 東北大学片平キャンパス北門', pts: 20, x: 340, y: 630, owner: null },
+  { id: 'L', name: 'L: 仙台朝市・青葉通', pts: 20, x: 710, y: 610, owner: null }
+];
+
+// 簡易道路ネットワーク（オフラインで位置関係を把握するための幹線道路）
+const ROADS = [
+  { name: '青葉通',     pts: [[220, 620], [520, 580], [780, 540]] },
+  { name: '広瀬通',     pts: [[210, 430], [520, 420], [820, 410]] },
+  { name: '定禅寺通',   pts: [[220, 260], [500, 250], [760, 250]] },
+  { name: '愛宕上杉通', pts: [[640, 120], [630, 420], [620, 760]] },
+  { name: '東二番丁通', pts: [[510, 120], [510, 420], [500, 760]] },
+  { name: '晩翠通',     pts: [[370, 140], [370, 440], [360, 740]] }
+];
+
+const STORAGE_KEY = 'sendai_120_territory_v1';
+let currentTeamId = 'red';
+let selectedSpotId = null;
+
+const canvas = document.getElementById('mapCanvas');
+const ctx = canvas.getContext('2d');
+
+function loadState() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      const map = JSON.parse(saved);
+      SPOTS.forEach(s => { if (map[s.id] !== undefined) s.owner = map[s.id]; });
+    }
+  } catch (e) {}
+}
+
+function saveState() {
+  try {
+    const map = {};
+    SPOTS.forEach(s => { map[s.id] = s.owner; });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+  } catch (e) {}
+}
+
+function renderScoreboard() {
+  const sb = document.getElementById('scoreboard');
+  sb.innerHTML = '';
+  TEAMS.forEach(team => {
+    const score = SPOTS
+      .filter(s => s.owner === team.id)
+      .reduce((sum, s) => sum + s.pts, 0);
+    const card = document.createElement('div');
+    card.className = 'team-card' + (currentTeamId === team.id ? ' active' : '');
+    card.style.borderColor = currentTeamId === team.id ? team.color : '#334155';
+    card.innerHTML = `
+      <span class="team-name" style="color:${team.color}">${team.name}</span>
+      <span class="team-score">${score}<small style="font-size:10px;font-weight:400">pt</small></span>
+    `;
+    card.onclick = () => {
+      currentTeamId = team.id;
+      renderScoreboard();
+      updateControlBar();
+    };
+    sb.appendChild(card);
+  });
+}
+
+function drawMap() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // 背景グリッド
+  ctx.strokeStyle = '#162032';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= canvas.width; x += 50) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+  }
+  for (let y = 0; y <= canvas.height; y += 50) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+  }
+
+  // 120円パッ区 エリア境界イメージ（破線枠）
+  ctx.save();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([10, 8]);
+  ctx.strokeRect(190, 140, 640, 560);
+  ctx.restore();
+
+  // 幹線道路描画
+  ROADS.forEach(road => {
+    ctx.strokeStyle = '#293548';
+    ctx.lineWidth = 12;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    road.pts.forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(p[0], p[1]);
+      else ctx.lineTo(p[0], p[1]);
+    });
+    ctx.stroke();
+
+    // 道路名ラベル
+    const mid = road.pts[1];
+    ctx.fillStyle = '#64748b';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillText(road.name, mid[0] + 8, mid[1] - 8);
+  });
+
+  // 仙台駅ランドマーク
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(800, 470, 55, 160);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('JR仙台駅', 802, 460);
+
+  // 陣地影響圏（薄い円）
+  SPOTS.forEach(spot => {
+    if (!spot.owner) return;
+    const team = TEAMS.find(t => t.id === spot.owner);
+    ctx.beginPath();
+    ctx.arc(spot.x, spot.y, 68, 0, Math.PI * 2);
+    ctx.fillStyle = team.color + '26';
+    ctx.fill();
+  });
+
+  // スポットノード描画
+  SPOTS.forEach(spot => {
+    const team = TEAMS.find(t => t.id === spot.owner);
+    const fill = team ? team.color : '#475569';
+    const isSelected = spot.id === selectedSpotId;
+
+    if (isSelected) {
+      ctx.beginPath();
+      ctx.arc(spot.x, spot.y, 28, 0, Math.PI * 2);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.arc(spot.x, spot.y, 20, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // ID & ポイント表示
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(spot.id, spot.x, spot.y - 3);
+    ctx.font = '10px sans-serif';
+    ctx.fillText(`${spot.pts}p`, spot.x, spot.y + 9);
+
+    // 地点名ラベル
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(spot.name.replace(/^[A-Z]:\s*/, ''), spot.x + 25, spot.y + 4);
+  });
+}
+
+function updateControlBar() {
+  const info = document.getElementById('selectedInfo');
+  const btnCap = document.getElementById('btnCapture');
+  const btnClr = document.getElementById('btnClear');
+  const team = TEAMS.find(t => t.id === currentTeamId);
+
+  if (!selectedSpotId) {
+    info.innerHTML = '<strong>地点をタップして選択</strong><span>操作中のチームで獲得できます</span>';
+    btnCap.disabled = true;
+    btnClr.disabled = true;
+    return;
+  }
+
+  const spot = SPOTS.find(s => s.id === selectedSpotId);
+  const ownerTeam = TEAMS.find(t => t.id === spot.owner);
+  const statusText = ownerTeam ? `現在: ${ownerTeam.name}` : '現在: 未獲得';
+
+  info.innerHTML = `<strong>${spot.name} (${spot.pts}pt)</strong><span>${statusText}</span>`;
+  btnCap.disabled = false;
+  btnCap.style.background = team.color;
+  btnCap.textContent = `${team.name}で獲得`;
+  btnClr.disabled = !spot.owner;
+}
+
+function captureSpot() {
+  if (!selectedSpotId) return;
+  const spot = SPOTS.find(s => s.id === selectedSpotId);
+  spot.owner = currentTeamId;
+  saveState();
+  renderScoreboard();
+  drawMap();
+  updateControlBar();
+}
+
+function clearSpot() {
+  if (!selectedSpotId) return;
+  const spot = SPOTS.find(s => s.id === selectedSpotId);
+  spot.owner = null;
+  saveState();
+  renderScoreboard();
+  drawMap();
+  updateControlBar();
+}
+
+function resetAll() {
+  if (!confirm('すべての獲得状況をリセットしますか？')) return;
+  SPOTS.forEach(s => s.owner = null);
+  selectedSpotId = null;
+  saveState();
+  renderScoreboard();
+  drawMap();
+  updateControlBar();
+}
+
+canvas.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const clickX = (e.clientX - rect.left) * scaleX;
+  const clickY = (e.clientY - rect.top) * scaleY;
+
+  let hit = null;
+  for (const spot of SPOTS) {
+    const dist = Math.hypot(spot.x - clickX, spot.y - clickY);
+    if (dist <= 32) {
+      hit = spot;
+      break;
+    }
+  }
+  selectedSpotId = hit ? hit.id : null;
+  drawMap();
+  updateControlBar();
+});
+
+loadState();
+renderScoreboard();
+drawMap();
+updateControlBar();
+
+// 初期表示位置を仙台駅〜勾当台公園付近へスクロール
+window.addEventListener('load', () => {
+  const vp = document.getElementById('map-viewport');
+  vp.scrollLeft = 280;
+  vp.scrollTop = 140;
+});
+</script>
+</body>
+</html>
